@@ -42,10 +42,15 @@ const run = async () => {
   const css = () => fs.readFileSync(CSS_PATH, 'utf8');
   const inject = async (sessionId, url, waiting) => {
     const expression = injector(css());
-    await send('Page.enable', {}, sessionId);
-    await send('Page.addScriptToEvaluateOnNewDocument', { source: expression }, sessionId);
-    // Resume only once the script is registered, or the page can load its document before it exists.
-    if (waiting) await send('Runtime.runIfWaitingForDebugger', {}, sessionId);
+    // Queue these back to back rather than awaiting each one. A new window paused for the debugger does not
+    // answer Page.enable until it is resumed, so waiting for that reply first leaves the window stuck forever
+    // (this hung the hidden window Slack opens to finish an SSO sign-in). CDP handles a session's commands in
+    // order, so the script is still registered before the page resumes and loads its document.
+    await Promise.all([
+      send('Page.enable', {}, sessionId),
+      send('Page.addScriptToEvaluateOnNewDocument', { source: expression }, sessionId),
+      ...(waiting ? [send('Runtime.runIfWaitingForDebugger', {}, sessionId)] : []),
+    ]);
     await send('Runtime.evaluate', { expression }, sessionId);
     log('injected into', url);
   };
